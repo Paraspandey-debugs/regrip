@@ -29,6 +29,7 @@ from regrip.core.report_exporters import (
     render_json_report,
     render_junit_xml,
     render_markdown_pr_comment,
+    render_sarif_report,
 )
 from regrip.types.diff import FindingSeverity
 from regrip.types.errors import RegripError
@@ -158,6 +159,12 @@ def ci_cmd(
             (out_dir / "regrip-junit.xml").write_text(
                 render_junit_xml(diff_report), encoding="utf-8"
             )
+        if "sarif" in selected:
+            sarif_uri = str(config_path) if config_path else "regrip.yaml"
+            (out_dir / "regrip-report.sarif").write_text(
+                render_sarif_report(diff_report, impact, artifact_uri=sarif_uri),
+                encoding="utf-8",
+            )
 
         typer.echo(
             format_ci_terminal_report(
@@ -186,7 +193,7 @@ def export_cmd(
         str | None, typer.Option("--server", help="Server name for tag lookup.")
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: json, markdown, or junit.")
+        str, typer.Option("--format", help="Output format: json, markdown, junit, or sarif.")
     ] = "markdown",
     output: Annotated[
         Path | None, typer.Option("--output", help="Optional destination file path.")
@@ -195,7 +202,7 @@ def export_cmd(
         Path | None, typer.Option("--config", help="Path to regrip.yaml.")
     ] = None,
 ) -> None:
-    """Export a replay diff & consumer impact report as JSON, Markdown, or JUnit XML."""
+    """Export a replay diff & consumer impact report as JSON, Markdown, JUnit XML, or SARIF."""
     try:
         cfg = load_config(config_path)
         store = SQLiteStore(cfg.storage, cfg.capture)
@@ -218,6 +225,9 @@ def export_cmd(
             rendered = render_markdown_pr_comment(base, run, diff_report, impact)
         elif fmt == "junit":
             rendered = render_junit_xml(diff_report)
+        elif fmt == "sarif":
+            sarif_uri = str(config_path) if config_path else "regrip.yaml"
+            rendered = render_sarif_report(diff_report, impact, artifact_uri=sarif_uri)
         else:
             typer.echo(f"Error: Unsupported export format '{output_format}'.", err=True)
             raise typer.Exit(code=3)

@@ -6,6 +6,7 @@ import json
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
+from regrip.core.sarif_exporter import render_sarif_report
 from regrip.types.baseline import BehavioralBaseline, ReplayRun
 from regrip.types.diff import DiffReport, FindingSeverity, RegressionFinding
 from regrip.types.impact import AgentImpactEntry, ImpactReport
@@ -171,6 +172,14 @@ def render_markdown_pr_comment(
     lines.extend(_render_agent_impact_section(impact_report))
     lines.append("<sub>Deterministic result \u2014 no LLM was used to decide pass/fail.</sub>")
     return "\n".join(lines) + "\n"
+
+
+__all__ = [
+    "render_json_report",
+    "render_junit_xml",
+    "render_markdown_pr_comment",
+    "render_sarif_report",
+]
 
 
 def render_junit_xml(diff_report: DiffReport) -> str:
