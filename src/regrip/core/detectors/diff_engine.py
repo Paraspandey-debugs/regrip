@@ -7,7 +7,13 @@ from regrip.core.detectors.schema_detector import detect_schema_changes
 from regrip.core.detectors.semantic_detector import detect_error_and_semantic_changes
 from regrip.core.detectors.structural_detector import detect_structural_and_type_changes
 from regrip.core.detectors.value_detector import detect_value_and_unit_changes
-from regrip.types.baseline import BaselineCase, BehavioralBaseline, ReplayCaseStatus, ReplayRun
+from regrip.types.baseline import (
+    BaselineCase,
+    BehavioralBaseline,
+    ReplayCaseResult,
+    ReplayCaseStatus,
+    ReplayRun,
+)
 from regrip.types.config import ComparisonConfig
 from regrip.types.diff import DiffReport, FindingCategory, FindingSeverity, RegressionFinding
 from regrip.types.envelope import ResponsePayload
@@ -108,6 +114,50 @@ def _finalize_report(
     )
 
 
+def _diff_replay_case(
+    case: BaselineCase,
+    res: ReplayCaseResult,
+    *,
+    noise_masks: set[str],
+    comparison: ComparisonConfig,
+) -> list[RegressionFinding]:
+    """Compare a single ReplayCaseResult against its BaselineCase, honoring flake policy."""
+    if res.candidate_response is None:
+        if res.flake_rate > 0 and res.status == ReplayCaseStatus.WARN:
+            return [
+                RegressionFinding(
+                    tool_name=res.tool_name,
+                    cluster_key=res.cluster_key,
+                    category=FindingCategory.ERROR,
+                    severity=FindingSeverity.WARN,
+                    json_path="$.status",
+                    deterministic_reason=res.reason,
+                )
+            ]
+        return []
+    case_findings = _diff_case(
+        case, res.candidate_response, noise_masks=noise_masks, comparison=comparison
+    )
+    if res.flake_rate <= 0:
+        return case_findings
+    override = comparison.tool_overrides.get(res.tool_name)
+    policy = (
+        override.flake_policy if override and override.flake_policy else comparison.flake_policy
+    )
+    adjusted: list[RegressionFinding] = []
+    for f in case_findings:
+        sev = FindingSeverity.WARN if policy == "warn" else f.severity
+        adjusted.append(
+            f.model_copy(
+                update={
+                    "severity": sev,
+                    "deterministic_reason": f"{res.reason} — {f.deterministic_reason}",
+                }
+            )
+        )
+    return adjusted
+
+
 def diff_baseline_against_run(
     baseline: BehavioralBaseline,
     run: ReplayRun,
@@ -139,16 +189,10 @@ def diff_baseline_against_run(
                 )
             )
         case = case_map.get(res.case_id)
-        if case is None or res.candidate_response is None:
-            continue
-        findings.extend(
-            _diff_case(
-                case,
-                res.candidate_response,
-                noise_masks=noise_masks,
-                comparison=comparison,
+        if case is not None:
+            findings.extend(
+                _diff_replay_case(case, res, noise_masks=noise_masks, comparison=comparison)
             )
-        )
     return _finalize_report(baseline.tag, run.target_uri, findings)
 
 

@@ -118,6 +118,8 @@ class ReplayCaseResult(BaseModel):
     candidate_response: ResponsePayload | None = None
     side_effect_note: str | None = None
     diff_paths: list[str] = Field(default_factory=list)
+    sample_count: int = Field(ge=1, default=1)
+    flake_rate: float = Field(ge=0.0, le=1.0, default=0.0)
 
 
 class ReplaySummary(BaseModel):

@@ -36,9 +36,14 @@ def format_replay_report(run: ReplayRun) -> str:
     ]
     for item in run.results:
         paths = f" paths={','.join(item.diff_paths)}" if item.diff_paths else ""
+        samples_info = (
+            f" samples={item.sample_count} flake={item.flake_rate * 100:.0f}%"
+            if item.sample_count > 1
+            else ""
+        )
         lines.append(
-            f"  [{item.status.value}] {item.tool_name} ({item.duration_ms:.1f}ms): "
-            f"{item.reason}{paths}"
+            f"  [{item.status.value}] {item.tool_name} ({item.duration_ms:.1f}ms"
+            f"{samples_info}): {item.reason}{paths}"
         )
     return "\n".join(lines)
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from regrip.core.payload_normalizer import flatten_json_paths, infer_value_type
 from regrip.types.baseline import (
@@ -125,6 +125,47 @@ def compare_case_response(
         baseline_status=case.expected_status,
         candidate_status=candidate.status,
         candidate_response=candidate,
+    )
+
+
+def aggregate_sample_results(
+    sample_results: list[ReplayCaseResult],
+    *,
+    flake_policy: Literal["warn", "fail"] = "warn",
+) -> ReplayCaseResult:
+    """Aggregate repeated replay samples into a consistent PASS/FAIL or flaky WARN/FAIL."""
+    if len(sample_results) == 1:
+        return sample_results[0]
+    total = len(sample_results)
+    failing = [r for r in sample_results if r.status != ReplayCaseStatus.PASS]
+    avg_duration = round(sum(r.duration_ms for r in sample_results) / total, 3)
+    merged_paths = sorted({p for r in failing for p in r.diff_paths})
+
+    if not failing:
+        return sample_results[0].model_copy(
+            update={"sample_count": total, "flake_rate": 0.0, "duration_ms": avg_duration}
+        )
+    if len(failing) == total:
+        return failing[0].model_copy(
+            update={
+                "sample_count": total,
+                "flake_rate": 0.0,
+                "duration_ms": avg_duration,
+                "diff_paths": merged_paths,
+            }
+        )
+    flake_rate = round(len(failing) / total, 4)
+    rep = failing[0]
+    status = ReplayCaseStatus.FAIL if flake_policy == "fail" else ReplayCaseStatus.WARN
+    return rep.model_copy(
+        update={
+            "status": status,
+            "reason": f"Flaky behavior: {len(failing)}/{total} samples failed ({rep.reason})",
+            "sample_count": total,
+            "flake_rate": flake_rate,
+            "duration_ms": avg_duration,
+            "diff_paths": merged_paths,
+        }
     )
 
 

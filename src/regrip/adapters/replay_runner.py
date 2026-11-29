@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shlex
 import tempfile
 import time
 from contextlib import AsyncExitStack
@@ -10,16 +9,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from regrip.adapters.a2a_driver import A2ADriver
+from pydantic import JsonValue
+
+from regrip.adapters.driver_factory import resolve_execution_target, select_driver
 from regrip.adapters.egress_proxy import EgressMockProxy
-from regrip.adapters.graphql_driver import GraphQLDriver
-from regrip.adapters.grpc_driver import GRPCDriver
-from regrip.adapters.http_driver import HTTPDriver
-from regrip.adapters.mcp_http import MCPHttpDriver
-from regrip.adapters.mcp_stdio import MCPStdioDriver
 from regrip.adapters.protocol_driver import ProtocolDriver
 from regrip.adapters.sandbox_runner import (
-    build_ephemeral_container_cmd,
     diff_directory_snapshots,
     resolve_sandbox_mode,
     snapshot_directory,
@@ -32,7 +27,11 @@ from regrip.adapters.side_effect_probes import (
 
 if TYPE_CHECKING:
     from regrip.adapters.store_protocol import StoreBackend
-from regrip.core.replay_comparator import compare_case_response, summarize_results
+from regrip.core.replay_comparator import (
+    aggregate_sample_results,
+    compare_case_response,
+    summarize_results,
+)
 from regrip.core.safety_policy import prepare_replay_arguments, validate_target_allowed
 from regrip.types.baseline import (
     BaselineCase,
@@ -43,46 +42,9 @@ from regrip.types.baseline import (
     SafetyTier,
     ToolDescriptor,
 )
-from regrip.types.config import RegripConfig
+from regrip.types.config import RegripConfig, ToolPolicyConfig
 
-
-def select_driver(
-    target_uri: str, *, cwd: str | None = None, env: dict[str, str] | None = None
-) -> ProtocolDriver:
-    """Choose the appropriate ProtocolDriver for the target URI."""
-    lowered = target_uri.lower()
-    if lowered.startswith(("openapi+http://", "openapi+https://")):
-        return HTTPDriver()
-    if lowered.startswith(("a2a+http://", "a2a+https://")):
-        return A2ADriver()
-    if lowered.startswith(("graphql+http://", "graphql+https://")):
-        return GraphQLDriver()
-    if lowered.startswith(("grpc+http://", "grpc+https://", "grpc://", "grpcs://")):
-        return GRPCDriver()
-    if lowered.startswith(("http://", "https://")):
-        return MCPHttpDriver()
-    return MCPStdioDriver(cwd=cwd, env=env)
-
-
-def resolve_execution_target(
-    target_uri: str,
-    resolved_mode: str,
-    runtime: str | None,
-    sandbox_image: str | None,
-) -> str:
-    """Wrap stdio target commands in an ephemeral container when docker mode + image are set."""
-    if (
-        resolved_mode != "docker"
-        or not runtime
-        or not sandbox_image
-        or target_uri.lower().startswith(("http://", "https://"))
-    ):
-        return target_uri
-    cleaned = target_uri.removeprefix("stdio://").strip()
-    parts = shlex.split(cleaned)
-    if not parts or parts[0] in {"docker", "podman"}:
-        return target_uri
-    return shlex.join(build_ephemeral_container_cmd(runtime, sandbox_image, parts))
+__all__ = ["ReplayRunner", "resolve_execution_target", "select_driver"]
 
 
 class ReplayRunner:
@@ -98,34 +60,19 @@ class ReplayRunner:
         self._store = store
         self._driver = driver
 
-    async def _run_case(
+    async def _run_single_sample(
         self,
         driver: ProtocolDriver,
         baseline: BehavioralBaseline,
         case: BaselineCase,
         target_uri: str,
         *,
-        allow_mutations: bool,
+        tier: SafetyTier,
+        prepared_args: dict[str, JsonValue],
+        policy: ToolPolicyConfig | None,
         sandbox_dir: Path | None,
         egress_proxy: EgressMockProxy | None,
     ) -> ReplayCaseResult:
-        tier, prepared_args = prepare_replay_arguments(
-            case.tool_name,
-            case.representative_input,
-            self._config.safety,
-            allow_mutations=allow_mutations,
-        )
-        if prepared_args is None:
-            return ReplayCaseResult(
-                case_id=case.case_id,
-                tool_name=case.tool_name,
-                cluster_key=case.cluster_key,
-                status=ReplayCaseStatus.SKIPPED_UNSAFE,
-                reason=f"Blocked by replay safety policy (tier={tier.value})",
-                baseline_status=case.expected_status,
-            )
-
-        policy = self._config.safety.tool_policies.get(case.tool_name)
         pre_digest: str | None = None
         if policy and policy.state_probe_tool:
             pre_env = make_replay_envelope(
@@ -195,6 +142,60 @@ class ReplayRunner:
                 )
         return result
 
+    async def _run_case(
+        self,
+        driver: ProtocolDriver,
+        baseline: BehavioralBaseline,
+        case: BaselineCase,
+        target_uri: str,
+        *,
+        allow_mutations: bool,
+        sandbox_dir: Path | None,
+        egress_proxy: EgressMockProxy | None,
+        samples: int = 1,
+    ) -> ReplayCaseResult:
+        tier, prepared_args = prepare_replay_arguments(
+            case.tool_name,
+            case.representative_input,
+            self._config.safety,
+            allow_mutations=allow_mutations,
+        )
+        if prepared_args is None:
+            return ReplayCaseResult(
+                case_id=case.case_id,
+                tool_name=case.tool_name,
+                cluster_key=case.cluster_key,
+                status=ReplayCaseStatus.SKIPPED_UNSAFE,
+                reason=f"Blocked by replay safety policy (tier={tier.value})",
+                baseline_status=case.expected_status,
+            )
+
+        policy = self._config.safety.tool_policies.get(case.tool_name)
+        effective_samples = (
+            samples if tier in (SafetyTier.READ_SAFE, SafetyTier.DRY_RUN_ONLY) else 1
+        )
+        sample_results = [
+            await self._run_single_sample(
+                driver,
+                baseline,
+                case,
+                target_uri,
+                tier=tier,
+                prepared_args=prepared_args,
+                policy=policy,
+                sandbox_dir=sandbox_dir,
+                egress_proxy=egress_proxy,
+            )
+            for _ in range(effective_samples)
+        ]
+        override = self._config.comparison.tool_overrides.get(case.tool_name)
+        flake_policy = (
+            override.flake_policy
+            if override and override.flake_policy is not None
+            else self._config.comparison.flake_policy
+        )
+        return aggregate_sample_results(sample_results, flake_policy=flake_policy)
+
     async def run(
         self,
         baseline: BehavioralBaseline,
@@ -205,8 +206,11 @@ class ReplayRunner:
         sandbox: str | None = None,
         sandbox_image: str | None = None,
         egress_audit: bool | None = None,
+        samples: int = 1,
     ) -> ReplayRun:
         """Validate safety rules, replay safe cases, compare outputs, and persist run."""
+        if samples < 1:
+            raise ValueError("samples must be >= 1")
         validate_target_allowed(target_uri, self._config.safety)
         resolved_mode, runtime = resolve_sandbox_mode(sandbox or self._config.ci_gate.sandbox)
         effective_target = resolve_execution_target(
@@ -247,6 +251,7 @@ class ReplayRunner:
                     allow_mutations=allow_mutations,
                     sandbox_dir=None if self._driver is not None else sandbox_path,
                     egress_proxy=egress_proxy,
+                    samples=samples,
                 )
                 for case in baseline.cases
             ]

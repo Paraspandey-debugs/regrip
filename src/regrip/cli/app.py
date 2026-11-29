@@ -21,8 +21,9 @@ from regrip.adapters.proxy_binary import (
 from regrip.adapters.replay_runner import ReplayRunner
 from regrip.adapters.sqlite_store import SQLiteStore
 from regrip.cli.baseline_cmd import baseline_app
-from regrip.cli.ci_cmd import ci_cmd, export_cmd, history_cmd, impact_cmd, serve_cmd
+from regrip.cli.ci_cmd import ci_cmd, export_cmd, impact_cmd
 from regrip.cli.formatters import format_diff_report, format_replay_report
+from regrip.cli.obs_cmd import history_cmd, serve_cmd
 from regrip.core.detectors import diff_baseline_against_run, diff_baselines
 from regrip.types.diff import FindingSeverity
 from regrip.types.errors import RegripError
@@ -153,6 +154,9 @@ def replay_cmd(
     sandbox: Annotated[
         str | None, typer.Option("--sandbox", help="Sandbox mode: auto, docker, subprocess.")
     ] = None,
+    samples: Annotated[
+        int, typer.Option("--samples", min=1, help="Replay each safe case N times.")
+    ] = 1,
     config_path: Annotated[
         Path | None, typer.Option("--config", help="Path to regrip.yaml.")
     ] = None,
@@ -164,7 +168,13 @@ def replay_cmd(
         loaded_baseline = resolve_baseline(baseline, server=server, store=store)
         runner = ReplayRunner(cfg, store=store)
         run = asyncio.run(
-            runner.run(loaded_baseline, target, allow_mutations=allow_mutations, sandbox=sandbox)
+            runner.run(
+                loaded_baseline,
+                target,
+                allow_mutations=allow_mutations,
+                sandbox=sandbox,
+                samples=samples,
+            )
         )
         typer.echo(format_replay_report(run))
         if run.summary.failed > 0 or run.summary.errored > 0:
