@@ -83,6 +83,27 @@ Regrip catches the exact schema tightening and output envelope shift between `20
 
 ---
 
+## Real-world example: `mcp-server-fetch`
+
+The official Fetch MCP server is now published on PyPI as `mcp-server-fetch`. This script compares versions `2026.8.18` and `2026.11.27` end to end:
+
+```bash
+bash examples/real_world_fetch.sh
+```
+
+The script requires `uv`/`uvx` and network access; it prepares the pinned server environments automatically.
+
+The newer version adds a `timeout_ms` input. The script pins both server and MCP SDK versions, assigns `fetch` the `READ_SAFE` policy, and runs the replay with `--sandbox subprocess`. It requests a two-second delay from `httpbin.org` with a 100 ms timeout: the older version ignores the new argument and succeeds, while the newer one times out. Egress auditing is disabled so the read-only request reaches that public test endpoint.
+
+The observed replay diff is:
+
+```text
+FAIL  Error  $.status
+Error state changed: expected ok (is_error=False), got tool_error (is_error=True)
+```
+
+---
+
 ## Why Regrip?
 
 | | Schema linter | LLM eval | **Regrip** |
