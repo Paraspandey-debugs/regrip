@@ -136,6 +136,12 @@ class CIGateConfig(BaseModel):
     require_min_replay_coverage: float = Field(default=0.80, ge=0.0, le=1.0)
 
 
+class NotificationsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    webhook_url: str | None = None
+
+
 class ConsumerToolConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -163,3 +169,4 @@ class RegripConfig(BaseModel):
     comparison: ComparisonConfig = Field(default_factory=ComparisonConfig)
     consumers: list[ConsumerAgentConfig] = Field(default_factory=list)
     ci_gate: CIGateConfig = Field(default_factory=CIGateConfig)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)

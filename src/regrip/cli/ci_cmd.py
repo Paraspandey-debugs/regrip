@@ -13,6 +13,7 @@ import typer
 
 from regrip.adapters.baseline_resolver import resolve_baseline
 from regrip.adapters.config_store import load_config
+from regrip.adapters.notifier import send_ci_notification, should_notify
 from regrip.adapters.replay_runner import ReplayRunner
 from regrip.adapters.sqlite_store import SQLiteStore
 from regrip.cli.formatters import format_ci_terminal_report
@@ -113,6 +114,13 @@ def ci_cmd(
     strict: Annotated[
         bool, typer.Option("--strict", help="Exit with code 2 on WARN findings.")
     ] = False,
+    notify_webhook: Annotated[
+        str | None,
+        typer.Option(
+            "--notify-webhook",
+            help="Slack/Discord webhook URL notified on FAIL or confirmed regression.",
+        ),
+    ] = None,
     allow_mutations: Annotated[
         bool, typer.Option("--allow-mutations", help="Allow WRITE_BLOCKED tools.")
     ] = False,
@@ -182,6 +190,18 @@ def ci_cmd(
                 no_color=no_color or bool(os.getenv("NO_COLOR")),
             )
         )
+
+        webhook_url = notify_webhook or cfg.notifications.webhook_url
+        if webhook_url and should_notify(diff_report, impact):
+            delivered = asyncio.run(
+                send_ci_notification(webhook_url, diff_report, impact, report_dir=str(out_dir))
+            )
+            typer.echo(
+                "Webhook notification sent."
+                if delivered
+                else "Webhook notification failed (ignored).",
+                err=not delivered,
+            )
 
         if diff_report.verdict == FindingSeverity.FAIL or run.summary.errored > 0:
             raise typer.Exit(code=1)
