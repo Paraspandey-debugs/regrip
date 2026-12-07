@@ -326,7 +326,9 @@ The action publishes a job summary, posts a sticky `<!-- regrip-report -->` PR c
               CLI / GitHub Action / Python SDK
 ```
 
-See [docs/architecture.md](docs/architecture.md) for full module boundaries.
+See [docs/architecture.md](docs/architecture.md) for full module boundaries, and
+[docs/sandbox.md](docs/sandbox.md) for running `npx` / `uvx` MCP servers under the
+container sandbox.
 
 ---
 
