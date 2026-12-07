@@ -199,6 +199,9 @@ def diff_cmd(
     output_format: Annotated[
         str, typer.Option("--format", help="Output format: text or json.")
     ] = "text",
+    strict: Annotated[
+        bool, typer.Option("--strict/--no-strict", help="Exit with code 2 on WARN findings.")
+    ] = False,
     config_path: Annotated[
         Path | None, typer.Option("--config", help="Path to regrip.yaml.")
     ] = None,
@@ -225,7 +228,7 @@ def diff_cmd(
 
         if report.verdict == FindingSeverity.FAIL:
             raise typer.Exit(code=1)
-        if report.verdict == FindingSeverity.WARN:
+        if report.verdict == FindingSeverity.WARN and strict:
             raise typer.Exit(code=2)
     except RegripError as exc:
         typer.echo(f"Error: {exc}", err=True)
