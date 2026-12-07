@@ -15,6 +15,7 @@ from regrip.adapters.mcp_jsonrpc import (
     parse_capabilities,
     parse_jsonrpc_tool_response,
 )
+from regrip.adapters.mcp_sse import MCPSseDriver
 from regrip.types.baseline import CapabilityManifest
 from regrip.types.envelope import InteractionEnvelope, ResponsePayload
 from regrip.types.errors import ProtocolError
@@ -46,8 +47,15 @@ class MCPHttpDriver:
 
     driver_name: str = "mcp"
 
-    def __init__(self, timeout_seconds: float = 30.0) -> None:
+    def __init__(self, timeout_seconds: float = 30.0, *, sse_fallback: bool = True) -> None:
         self._timeout = timeout_seconds
+        self._sse_fallback = sse_fallback
+        self._sse_driver: MCPSseDriver | None = None
+
+    @staticmethod
+    def _fallback_target(target_uri: str) -> str:
+        base = target_uri.rstrip("/")
+        return base if base.endswith("/sse") else f"{base}/sse"
 
     async def _post_rpc(
         self,
@@ -84,6 +92,17 @@ class MCPHttpDriver:
         return init_result if isinstance(init_result, dict) else {}, session_id
 
     async def discover_capabilities(self, target_uri: str) -> CapabilityManifest:
+        if self._sse_driver is not None:
+            return await self._sse_driver.discover_capabilities(target_uri)
+        try:
+            return await self._discover_streamable(target_uri)
+        except ProtocolError:
+            if not self._sse_fallback:
+                raise
+            self._sse_driver = MCPSseDriver(self._timeout)
+            return await self._sse_driver.discover_capabilities(self._fallback_target(target_uri))
+
+    async def _discover_streamable(self, target_uri: str) -> CapabilityManifest:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             init_result, session_id = await self._initialize_session(client, target_uri)
             tools_msg, _ = await self._post_rpc(
@@ -95,6 +114,19 @@ class MCPHttpDriver:
             )
 
     async def invoke(self, envelope: InteractionEnvelope, target_uri: str) -> ResponsePayload:
+        if self._sse_driver is not None:
+            return await self._sse_driver.invoke(envelope, target_uri)
+        try:
+            return await self._invoke_streamable(envelope, target_uri)
+        except ProtocolError:
+            if not self._sse_fallback:
+                raise
+            self._sse_driver = MCPSseDriver(self._timeout)
+            return await self._sse_driver.invoke(envelope, self._fallback_target(target_uri))
+
+    async def _invoke_streamable(
+        self, envelope: InteractionEnvelope, target_uri: str
+    ) -> ResponsePayload:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             _, session_id = await self._initialize_session(client, target_uri)
             req = build_tools_call_request(

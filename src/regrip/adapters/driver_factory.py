@@ -9,6 +9,7 @@ from regrip.adapters.graphql_driver import GraphQLDriver
 from regrip.adapters.grpc_driver import GRPCDriver
 from regrip.adapters.http_driver import HTTPDriver
 from regrip.adapters.mcp_http import MCPHttpDriver
+from regrip.adapters.mcp_sse import MCPSseDriver
 from regrip.adapters.mcp_stdio import MCPStdioDriver
 from regrip.adapters.protocol_driver import ProtocolDriver
 from regrip.adapters.sandbox_runner import build_ephemeral_container_cmd
@@ -27,6 +28,8 @@ def select_driver(
         return GraphQLDriver()
     if lowered.startswith(("grpc+http://", "grpc+https://", "grpc://", "grpcs://")):
         return GRPCDriver()
+    if lowered.startswith("mcp+sse://"):
+        return MCPSseDriver()
     if lowered.startswith(("http://", "https://")):
         return MCPHttpDriver()
     return MCPStdioDriver(cwd=cwd, env=env)
