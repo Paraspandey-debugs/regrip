@@ -161,3 +161,83 @@ def test_cli_init_baseline_and_replay(tmp_path: Path) -> None:
     )
     assert res_export.exit_code == 0, res_export.output
     assert "<!-- regrip-report -->" in out_md.read_text(encoding="utf-8")
+
+
+def _init_workspace(tmp_path: Path) -> Path:
+    res = runner.invoke(app, ["init", "--project", "demo", "--dir", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    cfg_path = tmp_path / "regrip.yaml"
+    cfg_text = (
+        cfg_path.read_text(encoding="utf-8")
+        .replace("sqlite:///.regrip/regrip.db", f"sqlite:///{tmp_path / '.regrip/regrip.db'}")
+        .replace(".regrip/blobs", str(tmp_path / ".regrip/blobs"))
+    )
+    cfg_path.write_text(cfg_text, encoding="utf-8")
+    return cfg_path
+
+
+def test_baseline_calibrate_prints_and_writes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    cfg_path = _init_workspace(tmp_path)
+    cfg = load_config(cfg_path)
+    store = SQLiteStore(cfg.storage, cfg.capture)
+    for latency in (5.0, 500.0):
+        store.save_interaction(
+            InteractionEnvelope(
+                protocol=ProtocolInfo(driver=ProtocolDriverKind.MCP, transport=TransportKind.STDIO),
+                actor=ActorInfo(agent_id="cli-agent"),
+                target=TargetInfo(server_name="demo"),
+                operation=OperationInfo(tool_name="ping"),
+                request=RequestPayload(arguments={}),
+                response=ResponsePayload(
+                    status=ResponseStatus.OK,
+                    structured_content={"count": 42, "latency": latency},
+                ),
+                telemetry=TelemetryInfo(duration_ms=2.0),
+            )
+        )
+
+    res = runner.invoke(
+        app, ["baseline", "calibrate", "--server", "demo", "--config", str(cfg_path)]
+    )
+    assert res.exit_code == 0, res.output
+    assert "noise_masks:" in res.output
+    assert "$.latency" in res.output
+
+    res_build = runner.invoke(
+        app, ["baseline", "build", "--server", "demo", "--tag", "v1", "--config", str(cfg_path)]
+    )
+    assert res_build.exit_code == 0, res_build.output
+
+    res_write = runner.invoke(
+        app,
+        [
+            "baseline",
+            "calibrate",
+            "--server",
+            "demo",
+            "--tag",
+            "v1",
+            "--write",
+            "--config",
+            str(cfg_path),
+        ],
+    )
+    assert res_write.exit_code == 0, res_write.output
+    assert "Updated demo@v1" in res_write.output
+    assert "$.latency" in store.get_baseline_by_tag("demo", "v1").noise_masks
+
+    res_conflict = runner.invoke(
+        app,
+        [
+            "baseline",
+            "calibrate",
+            "--server",
+            "demo",
+            "--dry-run",
+            "--write",
+            "--config",
+            str(cfg_path),
+        ],
+    )
+    assert res_conflict.exit_code == 3
