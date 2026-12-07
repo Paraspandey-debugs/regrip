@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from regrip.adapters.config_store import load_config
@@ -23,6 +24,7 @@ from regrip.types import (
     TelemetryInfo,
     TransportKind,
 )
+from regrip.types.baseline import BehavioralBaseline, ToolDescriptor
 
 runner = CliRunner()
 
@@ -161,3 +163,76 @@ def test_cli_init_baseline_and_replay(tmp_path: Path) -> None:
     )
     assert res_export.exit_code == 0, res_export.output
     assert "<!-- regrip-report -->" in out_md.read_text(encoding="utf-8")
+
+
+def _warn_baseline_pair(tmp_path: Path) -> tuple[Path, Path]:
+    """Two baselines whose only schema difference is an added output property (WARN)."""
+    base = BehavioralBaseline(
+        server_name="demo",
+        tag="v1",
+        tool_schemas={
+            "ping": ToolDescriptor(
+                name="ping",
+                input_schema={"type": "object", "properties": {}},
+                output_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
+            )
+        },
+    )
+    candidate = BehavioralBaseline(
+        server_name="demo",
+        tag="v2",
+        tool_schemas={
+            "ping": ToolDescriptor(
+                name="ping",
+                input_schema={"type": "object", "properties": {}},
+                output_schema={
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "extra": {"type": "string"},
+                    },
+                },
+            )
+        },
+    )
+    base_path = tmp_path / "base.json"
+    cand_path = tmp_path / "candidate.json"
+    base_path.write_text(base.model_dump_json(indent=2), encoding="utf-8")
+    cand_path.write_text(candidate.model_dump_json(indent=2), encoding="utf-8")
+    return base_path, cand_path
+
+
+def test_diff_warn_exit_code_requires_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    base_path, cand_path = _warn_baseline_pair(tmp_path)
+    args = ["diff", "--baseline", str(base_path), "--candidate", str(cand_path)]
+
+    default_res = runner.invoke(app, args)
+    assert default_res.exit_code == 0, default_res.output
+    assert "WARN" in default_res.output
+
+    no_strict_res = runner.invoke(app, [*args, "--no-strict"])
+    assert no_strict_res.exit_code == 0, no_strict_res.output
+
+    strict_res = runner.invoke(app, [*args, "--strict"])
+    assert strict_res.exit_code == 2, strict_res.output
+
+
+def test_baseline_diff_warn_exit_code_requires_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    base_path, cand_path = _warn_baseline_pair(tmp_path)
+    args = ["baseline", "diff", str(base_path), str(cand_path)]
+
+    default_res = runner.invoke(app, args)
+    assert default_res.exit_code == 0, default_res.output
+    assert "WARN" in default_res.output
+
+    no_strict_res = runner.invoke(app, [*args, "--no-strict"])
+    assert no_strict_res.exit_code == 0, no_strict_res.output
+
+    strict_res = runner.invoke(app, [*args, "--strict"])
+    assert strict_res.exit_code == 2, strict_res.output
