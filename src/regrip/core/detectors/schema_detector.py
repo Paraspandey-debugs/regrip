@@ -31,8 +31,32 @@ def _extract_required(schema: dict[str, Any] | None) -> set[str]:
     return {x for x in req if isinstance(x, str)}
 
 
+def _drift_reason(
+    base_norm: str, cand_norm: str, *, label: str, similarity_min: float
+) -> str | None:
+    if base_norm == cand_norm:
+        return None
+    if base_norm and not cand_norm:
+        return f"{label} was removed"
+    if _DEPRECATION_RE.search(cand_norm) and not _DEPRECATION_RE.search(base_norm):
+        return f"{label} introduced a deprecation notice"
+    sim = text_cosine_similarity(base_norm, cand_norm)
+    if sim < similarity_min:
+        return f"{label} drifted (similarity={sim:.2f} < {similarity_min:.2f})"
+    return None
+
+
+def _normalize_description(value: Any) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
 def _check_input_schema(
-    tool_name: str, base_in: dict[str, Any], cand_in: dict[str, Any]
+    tool_name: str,
+    base_in: dict[str, Any],
+    cand_in: dict[str, Any],
+    *,
+    description_policy: str = "warn",
+    description_similarity_min: float = 0.85,
 ) -> list[RegressionFinding]:
     findings: list[RegressionFinding] = []
     base_props = _extract_properties(base_in)
@@ -83,6 +107,35 @@ def _check_input_schema(
                         deterministic_reason=f"Enum narrowed on '{shared}'; dropped {dropped_vals}",
                     )
                 )
+        if description_policy == "ignore":
+            continue
+        base_prop_desc = _normalize_description(base_props[shared].get("description"))
+        cand_prop_desc = _normalize_description(cand_props[shared].get("description"))
+        if not base_prop_desc:
+            # Adding a description where the baseline had none is additive, not drift.
+            continue
+        reason = _drift_reason(
+            base_prop_desc,
+            cand_prop_desc,
+            label=f"Input parameter description '{shared}'",
+            similarity_min=description_similarity_min,
+        )
+        if reason is not None:
+            findings.append(
+                RegressionFinding(
+                    tool_name=tool_name,
+                    category=FindingCategory.SCHEMA,
+                    severity=(
+                        FindingSeverity.FAIL
+                        if description_policy == "fail"
+                        else FindingSeverity.WARN
+                    ),
+                    json_path=f"$.inputSchema.properties.{shared}.description",
+                    baseline_excerpt=base_prop_desc,
+                    candidate_excerpt=cand_prop_desc,
+                    deterministic_reason=reason,
+                )
+            )
     return findings
 
 
@@ -131,24 +184,14 @@ def _check_description_drift(
 ) -> list[RegressionFinding]:
     if policy == "ignore":
         return []
-    base_norm = " ".join((base_desc or "").split())
-    cand_norm = " ".join((cand_desc or "").split())
-    if base_norm == cand_norm:
-        return []
-
-    severity = FindingSeverity.FAIL if policy == "fail" else FindingSeverity.WARN
-    reason: str | None = None
-    if base_norm and not cand_norm:
-        reason = "Tool description was removed"
-    elif _DEPRECATION_RE.search(cand_norm) and not _DEPRECATION_RE.search(base_norm):
-        reason = "Tool description introduced a deprecation notice"
-    else:
-        sim = text_cosine_similarity(base_norm, cand_norm)
-        if sim < similarity_min:
-            reason = f"Tool description drifted (similarity={sim:.2f} < {similarity_min:.2f})"
-
+    base_norm = _normalize_description(base_desc)
+    cand_norm = _normalize_description(cand_desc)
+    reason = _drift_reason(
+        base_norm, cand_norm, label="Tool description", similarity_min=similarity_min
+    )
     if reason is None:
         return []
+    severity = FindingSeverity.FAIL if policy == "fail" else FindingSeverity.WARN
     return [
         RegressionFinding(
             tool_name=tool_name,
@@ -205,11 +248,19 @@ def detect_schema_changes(
                 )
             )
             continue
-        findings.extend(_check_input_schema(name, base_tool.input_schema, cand_tool.input_schema))
+        policy, sim_min = _resolve_description_settings(name, comparison)
+        findings.extend(
+            _check_input_schema(
+                name,
+                base_tool.input_schema,
+                cand_tool.input_schema,
+                description_policy=policy,
+                description_similarity_min=sim_min,
+            )
+        )
         findings.extend(
             _check_output_schema(name, base_tool.output_schema, cand_tool.output_schema)
         )
-        policy, sim_min = _resolve_description_settings(name, comparison)
         findings.extend(
             _check_description_drift(
                 name,
