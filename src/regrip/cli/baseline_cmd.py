@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from pydantic import JsonValue
 
 from regrip.adapters.baseline_bundle import export_baseline_bundle, import_baseline_bundle
 from regrip.adapters.baseline_resolver import resolve_baseline
@@ -15,6 +16,7 @@ from regrip.adapters.replay_runner import select_driver
 from regrip.adapters.sqlite_store import SQLiteStore
 from regrip.cli.formatters import format_baseline_summary, format_diff_report
 from regrip.core.baseline_builder import build_baseline
+from regrip.core.baseline_calibration import calibrate_tools, render_calibration_yaml
 from regrip.core.detectors import diff_baselines
 from regrip.types.baseline import BehavioralBaseline, ToolDescriptor
 from regrip.types.diff import FindingSeverity
@@ -180,6 +182,65 @@ def baseline_diff_cmd(
             raise typer.Exit(code=1)
         if report.verdict == FindingSeverity.WARN:
             raise typer.Exit(code=2)
+    except RegripError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+
+
+@baseline_app.command("calibrate")
+def calibrate_cmd(
+    server: Annotated[str, typer.Option("--server", help="Server name in the local store.")],
+    tag: Annotated[
+        str | None,
+        typer.Option("--tag", help="Baseline tag to update when --write is passed."),
+    ] = None,
+    min_samples: Annotated[
+        int,
+        typer.Option("--min-samples", min=2, help="Minimum recorded samples per tool."),
+    ] = 2,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the YAML snippet without writing.")
+    ] = False,
+    write: Annotated[
+        bool,
+        typer.Option("--write", help="Save the recommended noise masks to the stored baseline."),
+    ] = False,
+    config_path: Annotated[
+        Path | None, typer.Option("--config", help="Path to regrip.yaml.")
+    ] = None,
+) -> None:
+    """Infer tolerances, noise masks, and order hints from recorded samples per tool."""
+    try:
+        if write and dry_run:
+            typer.echo("Error: Pass either --dry-run or --write, not both.", err=True)
+            raise typer.Exit(code=3)
+        cfg = load_config(config_path)
+        store = SQLiteStore(cfg.storage, cfg.capture)
+        samples: dict[str, list[JsonValue]] = {}
+        for envelope in store.list_interactions(server_name=server, limit=5000):
+            payload = envelope.response.structured_content or envelope.response.parsed_text_json
+            if payload is None:
+                continue
+            samples.setdefault(envelope.operation.tool_name, []).append(payload)
+        usable = {
+            name: payloads for name, payloads in samples.items() if len(payloads) >= min_samples
+        }
+        if not usable:
+            typer.echo(
+                f"Error: No tool has {min_samples} recorded samples for '{server}'.",
+                err=True,
+            )
+            raise typer.Exit(code=3)
+        report = calibrate_tools(usable)
+        if write:
+            if tag is None:
+                typer.echo("Error: --write needs --tag.", err=True)
+                raise typer.Exit(code=3)
+            baseline = store.get_baseline_by_tag(server, tag)
+            merged = sorted({*baseline.noise_masks, *report.noise_masks})
+            store.save_baseline(baseline.model_copy(update={"noise_masks": merged}))
+            typer.echo(f"Updated {server}@{tag} with {len(merged)} noise masks.")
+        typer.echo(render_calibration_yaml(report))
     except RegripError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=exc.exit_code) from exc
