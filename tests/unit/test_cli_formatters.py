@@ -113,6 +113,37 @@ def test_format_ci_terminal_report_no_color() -> None:
     assert "get_balance" in rendered
 
 
+@pytest.fixture
+def ci_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[str], ReplayRun, DiffReport]:
+    baseline, run, diff, _ = _sample_fixtures()
+    config = RegripConfig(
+        storage=StorageConfig(
+            dsn=f"sqlite:///{tmp_path / 'regrip.db'}", blob_dir=str(tmp_path / "blobs")
+        )
+    )
+    config_path = tmp_path / "regrip.yaml"
+    config_path.write_text(config.model_dump_json(), encoding="utf-8")
+    baseline_path = tmp_path / "baseline.json"
+    baseline_path.write_text(baseline.model_dump_json(), encoding="utf-8")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr("regrip.cli.ci_cmd.ReplayRunner.run", AsyncMock(return_value=run))
+    monkeypatch.setattr("regrip.cli.ci_cmd.diff_baseline_against_run", lambda *_: diff)
+    args = [
+        "ci",
+        "--config",
+        str(config_path),
+        "--baseline",
+        str(baseline_path),
+        "--target",
+        run.target_uri,
+        "--out-dir",
+        str(tmp_path / "reports"),
+    ]
+    return args, run, diff
+
+
 @pytest.mark.parametrize(
     ("no_color_env", "extra_args", "expect_color"),
     [
@@ -126,44 +157,17 @@ def test_format_ci_terminal_report_no_color() -> None:
     ],
 )
 def test_ci_terminal_color_controls(
-    tmp_path: Path,
+    ci_invocation: tuple[list[str], ReplayRun, DiffReport],
     monkeypatch: pytest.MonkeyPatch,
     no_color_env: str | None,
     extra_args: list[str],
     expect_color: bool,
 ) -> None:
-    baseline, run, diff, _ = _sample_fixtures()
-    config = RegripConfig(
-        storage=StorageConfig(
-            dsn=f"sqlite:///{tmp_path / 'regrip.db'}", blob_dir=str(tmp_path / "blobs")
-        )
-    )
-    config_path = tmp_path / "regrip.yaml"
-    config_path.write_text(config.model_dump_json(), encoding="utf-8")
-    baseline_path = tmp_path / "baseline.json"
-    baseline_path.write_text(baseline.model_dump_json(), encoding="utf-8")
-    monkeypatch.delenv("NO_COLOR", raising=False)
+    args, _, _ = ci_invocation
     if no_color_env is not None:
         monkeypatch.setenv("NO_COLOR", no_color_env)
-    monkeypatch.setattr("regrip.cli.ci_cmd.ReplayRunner.run", AsyncMock(return_value=run))
-    monkeypatch.setattr("regrip.cli.ci_cmd.diff_baseline_against_run", lambda *_: diff)
 
-    result = CliRunner().invoke(
-        app,
-        [
-            "ci",
-            "--config",
-            str(config_path),
-            "--baseline",
-            str(baseline_path),
-            "--target",
-            run.target_uri,
-            "--out-dir",
-            str(tmp_path / "reports"),
-            *extra_args,
-        ],
-        color=True,
-    )
+    result = CliRunner().invoke(app, [*args, *extra_args], color=True)
 
     assert result.exit_code == 1, result.output
     assert ("\x1b" in result.stdout) is expect_color
@@ -171,3 +175,34 @@ def test_ci_terminal_color_controls(
     assert "commerce-mcp@v1.0.0" in result.stdout
     assert "get_balance" in result.stdout
     assert "Reports written to" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("verdict", "errored", "extra_args", "exit_code"),
+    [
+        pytest.param(FindingSeverity.PASS, 0, ["--quiet"], 0, id="pass"),
+        pytest.param(FindingSeverity.WARN, 0, ["-q"], 0, id="warn"),
+        pytest.param(FindingSeverity.WARN, 0, ["--quiet", "--strict"], 2, id="strict-warn"),
+        pytest.param(FindingSeverity.FAIL, 0, ["--quiet"], 1, id="fail"),
+        pytest.param(FindingSeverity.PASS, 1, ["--quiet"], 1, id="replay-error"),
+    ],
+)
+def test_ci_quiet_output(
+    ci_invocation: tuple[list[str], ReplayRun, DiffReport],
+    tmp_path: Path,
+    verdict: FindingSeverity,
+    errored: int,
+    extra_args: list[str],
+    exit_code: int,
+) -> None:
+    args, run, diff = ci_invocation
+    run.summary.errored = errored
+    diff.verdict = verdict
+
+    result = CliRunner().invoke(app, [*args, *extra_args], color=True)
+
+    assert result.exit_code == exit_code, result.output
+    assert result.stdout == f"{verdict.value} (exit code {exit_code})\n"
+    assert result.stderr == ""
+    assert (tmp_path / "reports" / "regrip-report.json").is_file()
+    assert (tmp_path / "reports" / "regrip-report.md").is_file()

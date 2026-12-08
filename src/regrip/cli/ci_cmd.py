@@ -126,6 +126,9 @@ def ci_cmd(
     samples: Annotated[
         int, typer.Option("--samples", min=1, help="Replay each safe case N times.")
     ] = 1,
+    quiet: Annotated[
+        bool, typer.Option("--quiet", "-q", help="Print only the verdict and exit code.")
+    ] = False,
 ) -> None:
     """Run full replay + diff + consumer impact + policy gate for CI/CD (FR-CICD-001)."""
     try:
@@ -172,21 +175,28 @@ def ci_cmd(
                 encoding="utf-8",
             )
 
-        typer.echo(
-            format_ci_terminal_report(
-                base,
-                run,
-                diff_report,
-                impact,
-                report_dir=str(out_dir),
-                no_color=no_color or bool(os.getenv("NO_COLOR")),
-            )
-        )
-
+        exit_code = 0
         if diff_report.verdict == FindingSeverity.FAIL or run.summary.errored > 0:
-            raise typer.Exit(code=1)
-        if diff_report.verdict == FindingSeverity.WARN and strict:
-            raise typer.Exit(code=2)
+            exit_code = 1
+        elif diff_report.verdict == FindingSeverity.WARN and strict:
+            exit_code = 2
+
+        if quiet:
+            typer.echo(f"{diff_report.verdict.value} (exit code {exit_code})")
+        else:
+            typer.echo(
+                format_ci_terminal_report(
+                    base,
+                    run,
+                    diff_report,
+                    impact,
+                    report_dir=str(out_dir),
+                    no_color=no_color or bool(os.getenv("NO_COLOR")),
+                )
+            )
+
+        if exit_code:
+            raise typer.Exit(code=exit_code)
     except RegripError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=exc.exit_code) from exc

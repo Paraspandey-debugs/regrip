@@ -191,6 +191,10 @@ regrip serve --port 8787
 
 ### Plain terminal output
 
+Use `--quiet` (or `-q`) to print one line with the compatibility verdict and exit code,
+such as `PASS (exit code 0)`. The CI gate still generates the selected report files
+and prints operational errors to stderr.
+
 Use `--no-color` to disable ANSI colours and styling in the `regrip ci` terminal report:
 
 ```bash
